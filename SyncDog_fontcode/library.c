@@ -146,7 +146,7 @@ void structTest(library *lb) {
 	}
 }
 
-void startSync() {
+void startSync(library lb) {
 	int sock = socket(AF_INET, SOCK_STREAM, 0);
 	if(sock == -1) {
 		perror("ERR socket failed");
@@ -195,6 +195,29 @@ void startSync() {
 	msg[rv] = '\0';
 	if(strcmp(msg, "HELLOSYNCDOG") == 0) {
 		printf("Connection successful...\n");
+		printf("Sending %s\n", lb.stored[0].name);
+		char buffer[4096];
+		FILE *file = fopen(lb.stored[0].path, "rb");
+		int fred = 1;
+		send(client_fd, lb.stored[0].name, sizeof(lb.stored[0].name), 0);
+		while(1) {
+			fred = fread(buffer, sizeof(char), 4096, file);
+			if(fred == 0) {
+				printf("End of file\n");
+				fclose(file);
+				close(sock);
+				close(client_fd);
+				return;
+			}
+			int snd = send(client_fd, buffer, sizeof(buffer), 0);
+			if(snd = -1) {
+				perror("ERR send failed");
+				fclose(file);
+				close(sock);
+				close(client_fd);
+				return;
+			}
+		}
 	}else{
 		printf("Connection refused\n");
 	}
@@ -229,7 +252,7 @@ int main() {
 				break;
 			case 2:
 				system("clear");
-				startSync();
+				startSync(lb);
 				break;
 			case 3:
 				printf("Goodbye\n");

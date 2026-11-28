@@ -37,5 +37,17 @@ int main() {
 		perror("ERR send failed");
 		return 1;
 	}
-	return 0;
+	char name[256];
+	int rv = recv(sock, name, sizeof(name), 0);
+	char buffer[4096];
+	FILE *file = fopen(name, "w");
+	do {
+		int rv = recv(sock, buffer, sizeof(buffer), 0);
+		if(rv == -1) {
+			perror("ERR recv failed");
+			return 1;
+		}
+		fwrite(name, sizeof(char), 4096, file);
+	}while(rv != 0);
+	fclose(file);
 }
