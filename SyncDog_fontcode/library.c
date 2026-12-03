@@ -147,6 +147,10 @@ void structTest(library *lb) {
 }
 
 void startSync(library lb) {
+	if(lb.count == 0) {
+		printf("ERR no file to send\n");
+		return;
+	}
 	int sock = socket(AF_INET, SOCK_STREAM, 0);
 	if(sock == -1) {
 		perror("ERR socket failed");
@@ -197,25 +201,53 @@ void startSync(library lb) {
 		printf("Connection successful...\n");
 		printf("Sending %s\n", lb.stored[0].name);
 		char buffer[4096];
-		FILE *file = fopen(lb.stored[0].path, "rb");
 		int fred = 1;
-		send(client_fd, lb.stored[0].name, sizeof(lb.stored[0].name), 0);
-		while(1) {
-			fred = fread(buffer, sizeof(char), 4096, file);
-			if(fred == 0) {
-				printf("End of file\n");
-				fclose(file);
+		int countsnd = send(client_fd, &lb.count, sizeof(lb.count), 0);
+		if(countsnd != sizeof(lb.count)) {
+			perror("ERR incomplete count transmission");
+			close(sock);
+			close(client_fd);
+			return;
+		}
+		for(size_t i = 0;i < lb.count;i++) {
+			FILE *file = fopen(lb.stored[i].path, "rb");
+			if(file == NULL) {
+				perror("ERR while opening file");
 				close(sock);
 				close(client_fd);
 				return;
 			}
-			int snd = send(client_fd, buffer, sizeof(buffer), 0);
-			if(snd = -1) {
+			if(send(client_fd, lb.stored[i].name, sizeof(lb.stored[i].name), 0) == -1) {
 				perror("ERR send failed");
 				fclose(file);
 				close(sock);
 				close(client_fd);
 				return;
+			}
+			if(send(client_fd, &lb.stored[i].size, sizeof(lb.stored[i].size), 0) == -1) {
+				perror("ERR send failed");
+				fclose(file);
+				close(sock);
+				close(client_fd);
+				return;
+			}
+			while(1) {
+				fred = fread(buffer, sizeof(char), 4096, file);
+				if(fred == 0) {
+					printf("%s sent\n", lb.stored[i].name);
+					break;
+				}
+				int snd = send(client_fd, buffer, fred, 0);
+				if(snd != fred) {
+					printf("War: %s partial send\n", lb.stored[i].name);
+				}
+				if(snd == -1) {
+					perror("ERR send failed");
+					fclose(file);
+					close(sock);
+					close(client_fd);
+					return;
+				}
 			}
 		}
 	}else{

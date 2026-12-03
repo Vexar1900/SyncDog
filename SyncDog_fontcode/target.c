@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 int main() {
 	int sock = socket(AF_INET, SOCK_STREAM, 0);
@@ -37,17 +38,67 @@ int main() {
 		perror("ERR send failed");
 		return 1;
 	}
-	char name[256];
-	int rv = recv(sock, name, sizeof(name), 0);
+	size_t count;
+	int countrv = recv(sock, &count, sizeof(count), MSG_WAITALL);
+	if(countrv != sizeof(count)) {
+		perror("ERR incomplete count reception");
+		close(sock);
+		return 1;
+	}
 	char buffer[4096];
-	FILE *file = fopen(name, "w");
-	do {
-		int rv = recv(sock, buffer, sizeof(buffer), 0);
-		if(rv == -1) {
-			perror("ERR recv failed");
+	if(mkdir("SyncDogReceived", 0755) == -1) {
+		perror("ERR creating SyncDogReceived");
+		close(sock);
+		return 1;
+	}
+	for(size_t i = 0;i < count;i++) {
+		char path[512] = "SyncDogReceived/";
+		char name[256];
+		size_t received = 0;
+		int namerv = recv(sock, name, sizeof(name), MSG_WAITALL);
+		if(namerv != sizeof(name)) {
+			perror("ERR incomplete name reception");
+			close(sock);
 			return 1;
 		}
-		fwrite(name, sizeof(char), 4096, file);
-	}while(rv != 0);
-	fclose(file);
+		name[255] = '\0';
+		size_t size;
+		int sizerv = recv(sock, &size, sizeof(size), MSG_WAITALL);
+		if(sizerv != sizeof(size)) {
+			perror("ERR incomplete size reception");
+			close(sock);
+			return 1;
+		}
+		strcat(path, name);
+		FILE *file = fopen(path, "wb");
+		if(file == NULL) {
+			perror("ERR while opening file");
+			return 1;
+		}
+		int rv;
+		while(received < size) {
+			size_t remaining = size - received;
+			size_t amount = sizeof(buffer);
+			if(remaining < amount) {
+				amount = remaining;
+			}
+			rv = recv(sock, buffer, amount, 0);
+			if(rv == 0) {
+				printf("Connection closed\n");
+				fclose(file);
+				return 1;
+			}
+			if(rv == -1) {
+				perror("ERR recv failed");
+				fclose(file);
+				return 1;
+			}
+			fwrite(buffer, sizeof(char), rv, file);
+			received += rv;
+		}
+		printf("%s received\n", name);
+		received = 0;
+		fclose(file);
+	}
+	return 0;
 }
