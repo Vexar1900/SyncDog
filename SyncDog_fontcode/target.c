@@ -104,16 +104,16 @@ int main() {
 	}
 	if(mkdir("SyncDogReceived", 0755) == -1) {
 		if(errno == EEXIST) {
-			if(rmdir("SyncDogReceived") == -1) { //does not remove directory with files and/or directories inside
-				perror("ERR removing SyncDogReceived");
-				close(sock);
-				return 1;
-			}
-			if(mkdir("SyncDogReceived", 0755) == -1) {
-				perror("ERR creating SyncDogReceived");
-				close(sock);
-				return 1;
-			}
+			//if(rmdir("SyncDogReceived") == -1) { does not remove directory with files and/or directories inside
+			//	perror("ERR removing SyncDogReceived");
+			//	close(sock);
+			//	return 1;
+			//}
+			//if(mkdir("SyncDogReceived", 0755) == -1) {
+			//	perror("ERR creating SyncDogReceived");
+			//	close(sock);
+			//	return 1;
+			//}
 		}else{
 			perror("ERR creating SyncDogReceived");
 			close(sock);
