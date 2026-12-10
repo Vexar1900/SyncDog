@@ -7,6 +7,11 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <errno.h>
+
+#define HANDSHAKE "HELLOSYNCDOG"
+
+typedef int socket_t;
 
 void clearbuffer() {
 	int c;
@@ -17,12 +22,13 @@ typedef struct {
 	char path[512];
 	char name[256];
 	size_t size;
-}mp3;
+}file_entry;
 
 typedef struct {
-	mp3 *stored;
+	file_entry *stored;
 	size_t count;
 	size_t capacity;
+	size_t dirSize;
 }library;
 
 int createData() {
@@ -33,12 +39,60 @@ int createData() {
 	return 0;
 }
 
+int recv_all(socket_t sock, void *buffer, size_t size) {
+	size_t received = 0;
+	while(received < size) {
+		size_t remaining = size - received;
+		int rv = recv(sock, (char *)buffer + received, remaining, 0);
+
+		if(rv == 0) {
+			printf("Connection closed\n");
+			return -1;
+		}else if(rv == -1) {
+			if(errno == EINTR) {
+				continue;
+			}
+			perror("ERR recv failed\n");
+			return -1;
+		}
+		received += rv;
+	}
+	return 0;
+}
+
+int send_all(socket_t sock, const void *buffer, size_t size) {
+	size_t sent = 0;
+	while(sent < size) {
+		size_t remaining = size - sent;
+		int snd = send(sock, (const char *)buffer + sent, remaining, 0);
+		if(snd == -1) {
+			if(errno == EINTR) {
+				continue;
+			}else{
+			perror("ERR send failed");
+			return -1;
+			}
+		}else if(snd == 0) {
+			fprintf(stderr, "ERR connection made no progress\n");
+			return -1;
+		}
+		sent += snd;
+	}
+	return 0;
+}
+
 void storeDir(library *lb) {
+	lb->dirSize = 0;
+	lb->count = 0;
 	struct stat info;
 	struct dirent *entry;
 	char filepath[512];
 	printf("Enter filepath\n");
 	fgets(filepath, 512, stdin);
+	if(strlen(filepath) >= 510) {
+		printf("Path too long\n");
+		return;
+	}
 	filepath[strcspn(filepath, "\n")] = '\0';
 	char *dirslash = strrchr(filepath, '/');
 	if(dirslash == NULL) {
@@ -60,47 +114,40 @@ void storeDir(library *lb) {
 			printf("skipped special registries\n");
 			continue;
 		}else{
-			char *fileType = strrchr(entry->d_name, '.');
-			if(fileType == NULL) {
-				printf("%s is NULL or not file?\n", entry->d_name);
+			char fullpath[512];
+			int result = snprintf(fullpath, sizeof(fullpath), "%s%s", filepath, entry->d_name);
+			if(result < 0 || (size_t)result >= sizeof(fullpath)) {
+				printf("path too long");
+				closedir(dir);
+				return;
+			}
+			if(stat(fullpath, &info) == -1) {
+				printf("Can't read: %s\n", entry->d_name);
+				sleep(1);
 				continue;
 			}
-			if(strcmp(fileType, ".mp3") == 0) {
-				char musicpath[512];
-				int result = snprintf(musicpath, sizeof(musicpath), "%s%s", filepath, entry->d_name);
-				if(result < 0 || (size_t)result >= sizeof(musicpath)) {
-					printf("path too long");
-					closedir(dir);
-					return;
-				}
-				if(stat(musicpath, &info) == -1) {
-					printf("Can't read: %s\n", entry->d_name);
+			if(S_ISREG(info.st_mode)) {
+				if(lb->count == lb->capacity) {
+					printf("realloc needed\n");
 					sleep(1);
-					continue;
-				}
-				if(S_ISREG(info.st_mode)) {
-					if(lb->count == lb->capacity) {
-						printf("realloc needed\n");
-						sleep(1);
-						mp3 *temp = realloc(lb->stored, sizeof(*lb->stored) * (lb->capacity * 2));
-						if(temp == NULL) {
-							printf("ERR memory reallocation failed");
-							closedir(dir);
-							return;
-						}
-						lb->capacity = lb->capacity * 2;
-						printf("success, new space: %zu bytes\n", sizeof(*lb->stored) * lb->capacity);
-						lb->stored = temp;
+					file_entry *temp = realloc(lb->stored, sizeof(*lb->stored) * (lb->capacity * 2));
+					if(temp == NULL) {
+						printf("ERR memory reallocation failed");
+						closedir(dir);
+						return;
 					}
-					strcpy(lb->stored[lb->count].path, musicpath);
-					printf("%s %zu\n", lb->stored[lb->count].path, lb->count);
-
-					strcpy(lb->stored[lb->count].name, entry->d_name);
-
-					lb->stored[lb->count].size = info.st_size;
-					printf("Size: %zu bytes\n", lb->stored[lb->count].size);
-					lb->count++;
+					lb->capacity = lb->capacity * 2;
+					printf("success, new space: %zu bytes\n", sizeof(*lb->stored) * lb->capacity);
+					lb->stored = temp;
 				}
+				strcpy(lb->stored[lb->count].path, fullpath);
+				printf("%s %zu\n", lb->stored[lb->count].path, lb->count);
+				strcpy(lb->stored[lb->count].name, entry->d_name);
+
+				lb->stored[lb->count].size = info.st_size;
+				printf("Size: %zu bytes\n", lb->stored[lb->count].size);
+				lb->dirSize += lb->stored[lb->count].size;
+				lb->count++;
 			}
 		}
 	}
@@ -122,7 +169,7 @@ void storeDir(library *lb) {
 			}
 		}
 	}
-	if(S_ISDIR(info.st_mode) == 1) {
+	if(S_ISDIR(info.st_mode)) {
 		FILE *file = fopen("SyncDogData/SyncDogData.txt", "w");
 		if(file == NULL) {
 			perror("ERR while opening file");
@@ -188,23 +235,27 @@ void startSync(library lb) {
 		close(sock);
 		return;
 	}
-	char msg[14];
-	int rv = recv(client_fd, msg, sizeof(msg) -1 , 0);
-	if(rv == -1) {
-		perror("ERR recv failed");
+	char msg[sizeof(HANDSHAKE)];
+	if(recv_all(client_fd, msg, sizeof(HANDSHAKE) -1) != 0) {
+		perror("ERR handshake failed");
 		close(sock);
 		close(client_fd);
 		return;
 	}
-	msg[rv] = '\0';
-	if(strcmp(msg, "HELLOSYNCDOG") == 0) {
+	msg[sizeof(HANDSHAKE) -1] = '\0';
+	if(strcmp(msg, HANDSHAKE) == 0) {
 		printf("Connection successful...\n");
 		printf("Sending %s\n", lb.stored[0].name);
 		char buffer[4096];
-		int fred = 1;
-		int countsnd = send(client_fd, &lb.count, sizeof(lb.count), 0);
-		if(countsnd != sizeof(lb.count)) {
-			perror("ERR incomplete count transmission");
+		size_t fred = 1;
+		if(send_all(client_fd, &lb.count, sizeof(lb.count)) != 0) {
+			printf("ERR operation failed\n");
+			close(sock);
+			close(client_fd);
+			return;
+		}
+		if(send_all(client_fd, &lb.dirSize, sizeof(lb.dirSize)) != 0) {
+			printf("ERR operation failed\n");
 			close(sock);
 			close(client_fd);
 			return;
@@ -217,15 +268,13 @@ void startSync(library lb) {
 				close(client_fd);
 				return;
 			}
-			if(send(client_fd, lb.stored[i].name, sizeof(lb.stored[i].name), 0) == -1) {
-				perror("ERR send failed");
+			if(send_all(client_fd, lb.stored[i].name, sizeof(lb.stored[i].name)) != 0) {
 				fclose(file);
 				close(sock);
 				close(client_fd);
 				return;
 			}
-			if(send(client_fd, &lb.stored[i].size, sizeof(lb.stored[i].size), 0) == -1) {
-				perror("ERR send failed");
+			if(send_all(client_fd, &lb.stored[i].size, sizeof(lb.stored[i].size)) != 0) {
 				fclose(file);
 				close(sock);
 				close(client_fd);
@@ -237,12 +286,7 @@ void startSync(library lb) {
 					printf("%s sent\n", lb.stored[i].name);
 					break;
 				}
-				int snd = send(client_fd, buffer, fred, 0);
-				if(snd != fred) {
-					printf("War: %s partial send\n", lb.stored[i].name);
-				}
-				if(snd == -1) {
-					perror("ERR send failed");
+				if(send_all(client_fd, buffer, fred) != 0) {
 					fclose(file);
 					close(sock);
 					close(client_fd);
@@ -261,7 +305,7 @@ void startSync(library lb) {
 int main() {
 	library lb = {0};
 	lb.capacity = 100;
-	mp3 *temp = malloc(sizeof(*lb.stored) * lb.capacity);
+	file_entry *temp = malloc(sizeof(*lb.stored) * lb.capacity);
 	if(temp == NULL) {
 		printf("ERR memory allocation failed");
 		return 1;
