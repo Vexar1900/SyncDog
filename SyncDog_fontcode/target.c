@@ -128,6 +128,8 @@ int main() {
 		SD_CLOSE_SOCKET(sock);
 		return 1;
 	}
+	printf("Files announced: %zu\n", count);
+	printf("Total size announced: %zu\n", dirSize);
 	char buffer[4096];
 	for(size_t i = 0;i < count;i++) {
 		char name[260];
@@ -151,11 +153,24 @@ int main() {
 			SD_CLOSE_SOCKET(sock);
 			return 1;
 		}
+		fprintf(stderr, "Attempting to create: [%s]\n", path);
+		fflush(stderr);
+		fprintf(stderr, "Filename bytes:");
+		for(size_t j = 0;j < sizeof(name) && name[j] != '\0';j++) {
+			fprintf(stderr, "%02X", (unsigned char)name[j]);
+		}
+		fprintf(stderr, "\n");
 		FILE *file = fopen(path, "wb");
 		if(file == NULL) {
-			perror("ERR while opening file");
+			int error = errno;
+			fprintf(stderr, "Failed filename: [%s]\n", name);
+			fprintf(stderr, "Failed path: [%s]\n", path);
+			errno = error;
+			perror("ERR fopen failed");
+			SD_CLOSE_SOCKET(sock);
 			return 1;
 		}
+		printf("RX: %s | %zu bytes\n", name, size);
 		while(received < size) {
 			size_t remaining = size - received;
 			size_t amount = sizeof(buffer);

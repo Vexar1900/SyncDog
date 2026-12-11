@@ -263,7 +263,6 @@ void startSync(library lb) {
 	msg[sizeof(HANDSHAKE) -1] = '\0';
 	if(strcmp(msg, HANDSHAKE) == 0) {
 		printf("Connection successful...\n");
-		printf("Sending %s\n", lb.stored[0].name);
 		char buffer[4096];
 		size_t fred = 1;
 		if(send_all(client_fd, &lb.count, sizeof(lb.count)) != 0) {
@@ -278,6 +277,8 @@ void startSync(library lb) {
 			SD_CLOSE_SOCKET(client_fd);
 			return;
 		}
+		printf("Files: %zu\n", lb.count);
+		printf("Total size: %zu\n", lb.dirSize);
 		for(size_t i = 0;i < lb.count;i++) {
 			FILE *file = fopen(lb.stored[i].path, "rb");
 			if(file == NULL) {
@@ -286,6 +287,7 @@ void startSync(library lb) {
 				SD_CLOSE_SOCKET(client_fd);
 				return;
 			}
+			printf("TX: %s | %zu bytes\n", lb.stored[i].name, lb.stored[i].size);
 			if(send_all(client_fd, lb.stored[i].name, sizeof(lb.stored[i].name)) != 0) {
 				fclose(file);
 				SD_CLOSE_SOCKET(sock);
@@ -298,11 +300,20 @@ void startSync(library lb) {
 				SD_CLOSE_SOCKET(client_fd);
 				return;
 			}
-			while(1) {
-				fred = fread(buffer, sizeof(char), 4096, file);
-				if(fred == 0) {
-					printf("%s sent\n", lb.stored[i].name);
-					break;
+			size_t remaining = lb.stored[i].size;
+			while(remaining > 0) {
+				size_t amount = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+				fred = fread(buffer, 1, amount, file);
+				if(fred != amount) {
+					if(ferror(file)) {
+						perror("ERR reading file");
+					}else{
+						fprintf(stderr, "ERR file read incomplete: %s\n", lb.stored[i].name);
+					}
+					fclose(file);
+					SD_CLOSE_SOCKET(sock);
+					SD_CLOSE_SOCKET(client_fd);
+					return;
 				}
 				if(send_all(client_fd, buffer, fred) != 0) {
 					fclose(file);
@@ -310,7 +321,15 @@ void startSync(library lb) {
 					SD_CLOSE_SOCKET(client_fd);
 					return;
 				}
+				remaining -= fred;
 			}
+			if(fclose(file) != 0) {
+				perror("ERR closing file");
+				SD_CLOSE_SOCKET(sock);
+				SD_CLOSE_SOCKET(client_fd);
+				return;
+			}
+			printf("%s Sent\n", lb.stored[i].name);
 		}
 	}else{
 		printf("Connection refused\n");
