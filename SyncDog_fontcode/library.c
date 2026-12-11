@@ -1,17 +1,14 @@
+#include "net_compat.h"
+#include "fs_compat.h"
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <dirent.h>
 #include <stdlib.h>
 #include <sys/stat.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <unistd.h>
 #include <errno.h>
 
 #define HANDSHAKE "HELLOSYNCDOG"
-
-typedef int socket_t;
 
 void clearbuffer() {
 	int c;
@@ -20,7 +17,7 @@ void clearbuffer() {
 
 typedef struct {
 	char path[512];
-	char name[256];
+	char name[260];
 	size_t size;
 }file_entry;
 
@@ -32,7 +29,7 @@ typedef struct {
 }library;
 
 int createData() {
-	if(mkdir("SyncDogData", 0755) == -1) {
+	if(SD_MKDIR("SyncDogData", 0755) == -1) {
 		perror("ERR creating SyncDogData");
 		return 1;
 	}
@@ -42,17 +39,21 @@ int createData() {
 int recv_all(socket_t sock, void *buffer, size_t size) {
 	size_t received = 0;
 	while(received < size) {
-		size_t remaining = size - received;
-		int rv = recv(sock, (char *)buffer + received, remaining, 0);
+		size_t chunk = size - received;
+		if(chunk > INT_MAX) {
+			chunk = INT_MAX;
+		}
+		int rv = recv(sock, (char *)buffer + received, (int)chunk, 0);
 
 		if(rv == 0) {
 			printf("Connection closed\n");
 			return -1;
-		}else if(rv == -1) {
-			if(errno == EINTR) {
+		}else if(rv == SD_SOCKET_ERROR) {
+			int error = sd_net_last_error();
+			if(sd_net_interrupted(error)) {
 				continue;
 			}
-			perror("ERR recv failed\n");
+			sd_net_report_error("ERR recv failed", error);
 			return -1;
 		}
 		received += rv;
@@ -63,14 +64,18 @@ int recv_all(socket_t sock, void *buffer, size_t size) {
 int send_all(socket_t sock, const void *buffer, size_t size) {
 	size_t sent = 0;
 	while(sent < size) {
-		size_t remaining = size - sent;
-		int snd = send(sock, (const char *)buffer + sent, remaining, 0);
-		if(snd == -1) {
-			if(errno == EINTR) {
+		size_t chunk = size - sent;
+		if(chunk > INT_MAX) {
+			chunk = INT_MAX;
+		}
+		int snd = send(sock, (const char *)buffer + sent, (int)chunk, 0);
+		if(snd == SD_SOCKET_ERROR) {
+			int error = sd_net_last_error();
+			if(sd_net_interrupted(error)) {
 				continue;
 			}else{
-			perror("ERR send failed");
-			return -1;
+				sd_net_report_error("ERR send failed", error);
+				return -1;
 			}
 		}else if(snd == 0) {
 			fprintf(stderr, "ERR connection made no progress\n");
@@ -94,16 +99,21 @@ void storeDir(library *lb) {
 		return;
 	}
 	filepath[strcspn(filepath, "\n")] = '\0';
-	char *dirslash = strrchr(filepath, '/');
-	if(dirslash == NULL) {
-		printf("%s is NULL\n", filepath);
+	size_t path_len = strlen(filepath);
+	if(path_len == 0) {
+		printf("Invalid path\n");
 		return;
 	}
-	if(strcmp(dirslash, "/")) {
-		strcat(filepath, "/");
+	if(!sd_is_path_separator(filepath[path_len - 1])) {
+		if(path_len + 1 >= sizeof(filepath)) {
+			printf("Path too long\n");
+			return;
+		}
+		filepath[path_len++] = SD_PATH_SEPARATOR;
+		filepath[path_len] = '\0';
 	}
 	printf("searching in: %s\n", filepath);
-	sleep(2);
+	sd_sleep_seconds(2);
 	DIR *dir = opendir(filepath);
 	if(dir == NULL) {
 		perror("ERR opening directory");
@@ -122,14 +132,17 @@ void storeDir(library *lb) {
 				return;
 			}
 			if(stat(fullpath, &info) == -1) {
-				printf("Can't read: %s\n", entry->d_name);
-				sleep(1);
+				int error = errno;
+				fprintf(stderr, "Can't stat: %s (errno: %d)\n", entry->d_name, error);
+				errno = error;
+				perror("stat");
+				sd_sleep_seconds(1);
 				continue;
 			}
 			if(S_ISREG(info.st_mode)) {
 				if(lb->count == lb->capacity) {
 					printf("realloc needed\n");
-					sleep(1);
+					sd_sleep_seconds(1);
 					file_entry *temp = realloc(lb->stored, sizeof(*lb->stored) * (lb->capacity * 2));
 					if(temp == NULL) {
 						printf("ERR memory reallocation failed");
@@ -198,9 +211,10 @@ void startSync(library lb) {
 		printf("ERR no file to send\n");
 		return;
 	}
-	int sock = socket(AF_INET, SOCK_STREAM, 0);
-	if(sock == -1) {
-		perror("ERR socket failed");
+	socket_t sock = socket(AF_INET, SOCK_STREAM, 0);
+	if(sock == SD_INVALID_SOCKET) {
+		int error = sd_net_last_error();
+		sd_net_report_error("ERR socket failed", error);
 		return;
 	}
 	struct sockaddr_in server;
@@ -209,37 +223,41 @@ void startSync(library lb) {
 	server.sin_port = htons(50600);
 	server.sin_addr.s_addr = htonl(INADDR_ANY);
 	int opt = 1;
-	if(setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) == -1) {
-		perror("ERR setsockopt failed");
-		close(sock);
+	if(setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, (socket_len_t)sizeof(opt)) == SD_SOCKET_ERROR) {
+		int error = sd_net_last_error();
+		sd_net_report_error("ERR setsockopt failed", error);
+		SD_CLOSE_SOCKET(sock);
 		return;
 	}
 	int bd = bind(sock, (struct sockaddr *)&server, sizeof(server));
-	if(bd == -1) {
-		perror("ERR bind failed");
-		close(sock);
+	if(bd == SD_SOCKET_ERROR) {
+		int error = sd_net_last_error();
+		sd_net_report_error("ERR bind failed", error);
+		SD_CLOSE_SOCKET(sock);
 		return;
 	}
 	int lis = listen(sock, 1);
-	if(lis == -1) {
-		perror("ERR listen failed");
-		close(sock);
+	if(lis == SD_SOCKET_ERROR) {
+		int error = sd_net_last_error();
+		sd_net_report_error("ERR listen failed", error);
+		SD_CLOSE_SOCKET(sock);
 		return;
 	}
 	struct sockaddr client;
-	socklen_t client_len = sizeof(client);
+	socket_len_t client_len = sizeof(client);
 	printf("Server running, awaiting client...\n");
-	int client_fd = accept(sock, (struct sockaddr *)&client, &client_len);
-	if(client_fd == -1) {
-		perror("ERR accept failed");
-		close(sock);
+	socket_t client_fd = accept(sock, (struct sockaddr *)&client, &client_len);
+	if(client_fd == SD_INVALID_SOCKET) {
+		int error = sd_net_last_error();
+		sd_net_report_error("ERR accept failed", error);	
+		SD_CLOSE_SOCKET(sock);
 		return;
 	}
 	char msg[sizeof(HANDSHAKE)];
 	if(recv_all(client_fd, msg, sizeof(HANDSHAKE) -1) != 0) {
 		perror("ERR handshake failed");
-		close(sock);
-		close(client_fd);
+		SD_CLOSE_SOCKET(sock);
+		SD_CLOSE_SOCKET(client_fd);
 		return;
 	}
 	msg[sizeof(HANDSHAKE) -1] = '\0';
@@ -250,34 +268,34 @@ void startSync(library lb) {
 		size_t fred = 1;
 		if(send_all(client_fd, &lb.count, sizeof(lb.count)) != 0) {
 			printf("ERR operation failed\n");
-			close(sock);
-			close(client_fd);
+			SD_CLOSE_SOCKET(sock);
+			SD_CLOSE_SOCKET(client_fd);
 			return;
 		}
 		if(send_all(client_fd, &lb.dirSize, sizeof(lb.dirSize)) != 0) {
 			printf("ERR operation failed\n");
-			close(sock);
-			close(client_fd);
+			SD_CLOSE_SOCKET(sock);
+			SD_CLOSE_SOCKET(client_fd);
 			return;
 		}
 		for(size_t i = 0;i < lb.count;i++) {
 			FILE *file = fopen(lb.stored[i].path, "rb");
 			if(file == NULL) {
 				perror("ERR while opening file");
-				close(sock);
-				close(client_fd);
+				SD_CLOSE_SOCKET(sock);
+				SD_CLOSE_SOCKET(client_fd);
 				return;
 			}
 			if(send_all(client_fd, lb.stored[i].name, sizeof(lb.stored[i].name)) != 0) {
 				fclose(file);
-				close(sock);
-				close(client_fd);
+				SD_CLOSE_SOCKET(sock);
+				SD_CLOSE_SOCKET(client_fd);
 				return;
 			}
 			if(send_all(client_fd, &lb.stored[i].size, sizeof(lb.stored[i].size)) != 0) {
 				fclose(file);
-				close(sock);
-				close(client_fd);
+				SD_CLOSE_SOCKET(sock);
+				SD_CLOSE_SOCKET(client_fd);
 				return;
 			}
 			while(1) {
@@ -288,8 +306,8 @@ void startSync(library lb) {
 				}
 				if(send_all(client_fd, buffer, fred) != 0) {
 					fclose(file);
-					close(sock);
-					close(client_fd);
+					SD_CLOSE_SOCKET(sock);
+					SD_CLOSE_SOCKET(client_fd);
 					return;
 				}
 			}
@@ -297,12 +315,18 @@ void startSync(library lb) {
 	}else{
 		printf("Connection refused\n");
 	}
-	close(sock);
-	close(client_fd);
+	SD_CLOSE_SOCKET(sock);
+	SD_CLOSE_SOCKET(client_fd);
 	return;
 }
 
 int main() {
+	int result = sd_net_init();
+	if(result != 0) {
+		sd_net_report_error("Networkd initialization failed", result);
+		return 1;
+	}
+	atexit(sd_net_cleanup);
 	library lb = {0};
 	lb.capacity = 100;
 	file_entry *temp = malloc(sizeof(*lb.stored) * lb.capacity);
@@ -316,18 +340,18 @@ int main() {
 		printf("SyncDog\n\n1-Store library\n2-Start sync\n3-Exit\n");
 		if(scanf("%i", &option) != 1) {
 			printf("numbers only\n");
-			sleep(1);
-			system("clear");
+			sd_sleep_seconds(1);
+			system(SD_CLEAR_COMMAND);
 			continue;
 		}
 		clearbuffer();
 		switch(option) {
 			case 1:
-				system("clear");
+				system(SD_CLEAR_COMMAND);
 				storeDir(&lb);
 				break;
 			case 2:
-				system("clear");
+				system(SD_CLEAR_COMMAND);
 				startSync(lb);
 				break;
 			case 3:
@@ -335,8 +359,8 @@ int main() {
 				break;
 			default:
 				printf("not a option\n");
-				sleep(1);
-				system("clear");
+				sd_sleep_seconds(1);
+				system(SD_CLEAR_COMMAND);
 				break;
 		}
 	}while(option != 3);
