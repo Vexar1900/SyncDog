@@ -23,15 +23,11 @@ There is plenty of issues with the program:
 
 3.Directories can't be read or sent by library neither can target accept them, only files are accepted
 
-4.Files sent by library only contain the correspondent file name, no creation date, access rights, etc
-
 5.All testes were run on a linux machine using wine, it means that the program might not work on your windows machine and somethings like windows firewall and windows filepaths weren't tested
 
 6.The file transfer between devices with 32 and 64 bits are not supported, both programs should use compatible arquitectures
 
 7.If the files are stored on library and then tempered with before sending them to target, there could be a partial send or the program could fail
-
-8.The server can only have one target per send
 
 # WARNING
 **NOT SAFE TO USE FOR UNTRUSTED ENVIRONMENTS**
